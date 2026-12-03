@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Giampietro Leonoro. Tutti i diritti riservati. -->
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>LCP Motion 3D - prova dei tempi</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1d1d1b;--mut:#6b6a66;--line:#e2dfd7;--acc:#c2410c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:4px 0}p.sub{color:var(--mut);margin:0 0 14px;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:13px;color:var(--mut);margin:8px 0 4px}
+input,select,button{font:inherit}
+input[type=number],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:#fff;margin:8px 8px 0 0}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.5}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:10px}.bar>div{height:100%;width:0;background:var(--acc)}
+#stato{font-size:13px;color:var(--mut);margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 4px;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+canvas{width:100%;border-radius:8px;background:#111;display:block}
+video{position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+pre{white-space:pre-wrap;font-size:12px;background:#f2f0ea;padding:8px;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Prova dei tempi di elaborazione</h1>
+<p class="sub">Misura quanto ci mette questo dispositivo a riconoscere lo scheletro in un tratto di video con MediaPipe (stesso modello del prototipo). Il video resta sul dispositivo; al primo avvio si scaricano libreria e modello da internet.</p>
+
+<div class="card">
+<label><b>1. Video del lancio</b></label>
+<input type="file" id="file" accept="video/*">
+<div class="row">
+<div><label>Inizio (s)</label><input type="number" id="t0" value="0" step="0.1" min="0"></div>
+<div><label>Durata (s)</label><input type="number" id="dur" value="3" step="0.5" min="0.5"></div>
+</div>
+<div class="row">
+<div><label>Fotogrammi al secondo elaborati</label><select id="fps"><option>30</option><option selected>60</option><option>120</option></select></div>
+<div><label>Modello</label><select id="mod"><option value="lite">leggero (lite)</option><option value="full">completo (full)</option><option value="heavy" selected>pesante (heavy, come il prototipo)</option></select></div>
+</div>
+<div class="row">
+<div><label>Calcolo su</label><select id="dlg"><option value="GPU" selected>scheda grafica (GPU)</option><option value="CPU">processore (CPU)</option></select></div>
+<div><label>Disegna lo scheletro</label><select id="draw"><option value="1" selected>si'</option><option value="0">no (piu' veloce)</option></select></div>
+</div>
+<label><b>Solo se il modello non si scarica:</b> file del modello pose_landmarker_heavy.task (non il video)</label>
+<input type="file" id="mfile" accept=".task">
+<button class="pri" id="go" disabled>Avvia la prova</button><button id="stop" disabled>Ferma</button>
+<div class="bar"><div id="pb"></div></div>
+<div id="stato">Scegli un video.</div>
+</div>
+
+<div class="card"><canvas id="cv" width="480" height="270"></canvas></div>
+
+<div class="card">
+<table id="res"><tbody>
+<tr><td>Dispositivo</td><td id="r_dev">-</td></tr>
+<tr><td>Video</td><td id="r_vid">-</td></tr>
+<tr><td>Caricamento libreria e modello</td><td id="r_load">-</td></tr>
+<tr><td>Fotogrammi elaborati</td><td id="r_n">-</td></tr>
+<tr><td>Scheletro trovato</td><td id="r_ok">-</td></tr>
+<tr><td>Riconoscimento per fotogramma (medio / 95%)</td><td id="r_det">-</td></tr>
+<tr><td>Tempo per fotogramma, lettura video compresa</td><td id="r_tot">-</td></tr>
+<tr><td>Tempo totale del tratto</td><td id="r_all">-</td></tr>
+<tr><td>Stima per un lancio di 4 s a 60 fps</td><td id="r_est">-</td></tr>
+</tbody></table>
+<button id="copy" disabled>Copia i risultati</button>
+<pre id="txt" hidden></pre>
+</div>
+<video id="vid" playsinline muted preload="auto"></video>
+</main>
+
+<script type="module">
+const VER = '1.2.3';
+const LIB = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}`;
+const MODELS = {
+  lite: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task',
+  full: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
+  heavy: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task'
+};
+const $ = id => document.getElementById(id);
+const vid = $('vid'), cv = $('cv'), ctx = cv.getContext('2d');
+let url = null, fileName = '', stop = false, vision = null, cache = {}, mBuf = null, mName = '';
+$('mfile').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+  if (!/\.task$/i.test(f.name)) { e.target.value = ''; mBuf = null; $('stato').textContent = 'Questo non e\' un file del modello (.task): il video va scelto nel primo campo "Video del lancio".'; return; } mBuf = new Uint8Array(await f.arrayBuffer()); mName = f.name; cache = {}; $('stato').textContent = 'Modello da file: ' + f.name; };
+const E = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+$('r_dev').textContent = navigator.userAgent.replace(/\(KHTML.*$/, '').slice(0, 90);
+
+$('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (/\.task$/i.test(f.name)) { e.target.value = ''; $('stato').textContent = 'Questo e\' il modello: va nel campo "Modello da file" in basso. Qui scegli il video.'; return; }
+  if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(f); fileName = f.name;
+  vid.src = url; vid.load();
+  $('go').disabled = false; $('stato').textContent = 'Video scelto: ' + f.name + '. Imposta inizio e durata, poi avvia.';
+  vid.onloadedmetadata = () => {
+    $('r_vid').textContent = `${vid.videoWidth}x${vid.videoHeight}, ${vid.duration.toFixed(1)} s`;
+    $('stato').textContent = 'Video pronto. Imposta inizio e durata del lancio, poi avvia.';
+    $('go').disabled = false;
+    const k = Math.min(480 / vid.videoWidth, 480 / vid.videoHeight); cv.width = Math.round(vid.videoWidth * k); cv.height = Math.round(vid.videoHeight * k);
+  };
+};
+const seek = t => new Promise(res => { const h = () => { vid.removeEventListener('seeked', h); res(); }; vid.addEventListener('seeked', h); vid.currentTime = t; });
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const fmt = ms => ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms';
+
+async function landmarker(mod, dlg) {
+  const key = (mBuf ? mName : mod) + dlg; if (cache[key]) return { lm: cache[key], ms: 0 };
+  const t = performance.now();
+  const { FilesetResolver, PoseLandmarker } = await import(`${LIB}/vision_bundle.mjs`);
+  if (!vision) vision = await FilesetResolver.forVisionTasks(`${LIB}/wasm`);
+  const lm = await PoseLandmarker.createFromOptions(vision, { baseOptions: mBuf ? { modelAssetBuffer: mBuf, delegate: dlg } : { modelAssetPath: MODELS[mod], delegate: dlg }, runningMode: 'VIDEO', numPoses: 1 });
+  cache[key] = lm; return { lm, ms: performance.now() - t };
+}
+
+async function pronto() {
+  if (vid.readyState >= 1 && isFinite(vid.duration)) return true;
+  try { await vid.play(); vid.pause(); } catch (e) {}
+  for (let k = 0; k < 50 && !(vid.readyState >= 1 && isFinite(vid.duration)); k++) await new Promise(r => setTimeout(r, 100));
+  if (vid.readyState >= 1 && isFinite(vid.duration)) { vid.onloadedmetadata && vid.onloadedmetadata(); return true; }
+  return false;
+}
+$('go').onclick = async () => {
+  if (!(await pronto())) { $('stato').textContent = 'Questo visualizzatore non riesce a leggere il video. Apri la pagina in Safari (o Chrome) e riprova.'; return; }
+  stop = false; $('go').disabled = true; $('stop').disabled = false; $('copy').disabled = true;
+  const mod = $('mod').value, dlg = $('dlg').value, fps = +$('fps').value, draw = $('draw').value === '1';
+  const t0 = Math.max(0, +$('t0').value), t1 = Math.min(vid.duration - 0.01, t0 + Math.max(0.5, +$('dur').value));
+  let lm, loadMs;
+  try { $('stato').textContent = 'Carico libreria e modello...'; ({ lm, ms: loadMs } = await landmarker(mod, dlg)); }
+  catch (e) { $('stato').textContent = 'Errore nel caricamento: ' + e.message + (dlg === 'GPU' ? ' (prova con il processore)' : ''); $('go').disabled = false; $('stop').disabled = true; return; }
+  $('r_load').textContent = loadMs ? fmt(loadMs) : 'gia\' caricato';
+  const det = [], tot = [], N = Math.floor((t1 - t0) * fps) + 1; let ok = 0, ts = Math.floor(performance.now());
+  const tStart = performance.now();
+  for (let i = 0; i < N && !stop; i++) {
+    const a = performance.now();
+    await seek(t0 + i / fps);
+    const b = performance.now();
+    ts = Math.max(ts + 1, Math.floor(b));
+    const r = lm.detectForVideo(vid, ts);
+    const c = performance.now(); det.push(c - b); tot.push(c - a);
+    const p = r.landmarks && r.landmarks[0]; if (p) ok++;
+    if (draw) {
+      ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+      if (p) { ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2; ctx.beginPath(); for (const [u, v] of E) { ctx.moveTo(p[u].x * cv.width, p[u].y * cv.height); ctx.lineTo(p[v].x * cv.width, p[v].y * cv.height); } ctx.stroke(); }
+    }
+    $('pb').style.width = ((i + 1) / N * 100) + '%';
+    if (i % 5 === 0) $('stato').textContent = `Fotogramma ${i + 1} di ${N}`;
+  }
+  const all = performance.now() - tStart, n = det.length;
+  const mDet = det.reduce((x, y) => x + y, 0) / n, mTot = tot.reduce((x, y) => x + y, 0) / n;
+  $('r_n').textContent = `${n} (${fps} al secondo, ${(t1 - t0).toFixed(1)} s)`;
+  $('r_ok').textContent = `${ok} su ${n}`;
+  $('r_det').textContent = `${fmt(mDet)} / ${fmt(pct(det, .95))}`;
+  $('r_tot').textContent = fmt(mTot);
+  $('r_all').textContent = fmt(all);
+  $('r_est').textContent = fmt(mTot * 240);
+  $('stato').textContent = stop ? 'Prova fermata.' : 'Prova finita. Copia i risultati e mandameli.';
+  const txt = [`LCP Motion 3D - prova dei tempi`, `dispositivo: ${navigator.userAgent}`, `video: ${fileName} ${$('r_vid').textContent}`,
+    `modello: ${mBuf ? mName + ' (da file)' : mod}, calcolo su: ${dlg}, disegno: ${draw ? 'si' : 'no'}, libreria ${VER}`,
+    `tratto: ${t0.toFixed(2)}-${t1.toFixed(2)} s a ${fps} fps`, `caricamento: ${$('r_load').textContent}`,
+    `fotogrammi: ${n}, scheletro trovato: ${ok}`, `riconoscimento medio: ${mDet.toFixed(1)} ms, 95%: ${pct(det, .95).toFixed(1)} ms`,
+    `per fotogramma con lettura video: ${mTot.toFixed(1)} ms`, `totale: ${(all / 1000).toFixed(1)} s`, `stima 4 s a 60 fps: ${(mTot * 240 / 1000).toFixed(1)} s`].join('\n');
+  $('txt').textContent = txt; $('txt').hidden = false; $('copy').disabled = false;
+  $('go').disabled = false; $('stop').disabled = true;
+};
+$('stop').onclick = () => { stop = true; };
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('txt').textContent); $('copy').textContent = 'Copiato'; } catch (e) { $('copy').textContent = 'Copia non riuscita: seleziona il testo sotto'; } };
+</script>
+</body>
+</html>
